@@ -6,7 +6,7 @@ const availability = vi.hoisted(() => ({
   codex: false,
   gemini: false,
   cursor: false,
-}));
+} as Record<string, boolean>));
 
 vi.mock('../team/model-contract.js', () => ({
   isCliAvailable: (agentType: CliAgentType) => availability[agentType],

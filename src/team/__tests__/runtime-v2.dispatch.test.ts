@@ -68,6 +68,9 @@ vi.mock('../model-contract.js', () => ({
   isPromptModeAgent: modelContractMocks.isPromptModeAgent,
   getPromptModeArgs: modelContractMocks.getPromptModeArgs,
   resolveClaudeWorkerModel: vi.fn(() => undefined),
+  resolveCustomProviderEnvOverrides: vi.fn().mockReturnValue({}),
+  resolveCustomProviderModel: vi.fn().mockReturnValue(undefined),
+  setActiveProviderConfig: vi.fn(),
 }));
 
 vi.mock('../tmux-session.js', async (importOriginal) => {

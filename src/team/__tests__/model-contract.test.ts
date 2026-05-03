@@ -106,8 +106,10 @@ describe('model-contract', () => {
       expect(c.agentType).toBe('gemini');
       expect(c.binary).toBe('gemini');
     });
-    it('throws for unknown agent type', () => {
-      expect(() => getContract('unknown' as any)).toThrow('Unknown agent type');
+    it('falls back to claude contract for unknown (custom provider) agent type', () => {
+      const c = getContract('deepseek');
+      expect(c.agentType).toBe('claude');
+      expect(c.binary).toBe('claude');
     });
 
     it('blocks codex when external LLM is disabled', async () => {

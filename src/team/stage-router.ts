@@ -146,6 +146,32 @@ function resolveExternalModel(
   return defaults?.geminiModel ?? BUILTIN_EXTERNAL_MODEL_DEFAULTS.geminiModel;
 }
 
+/** Known built-in provider names (not custom). */
+const BUILTIN_PROVIDER_NAMES = new Set<string>(['claude', 'codex', 'gemini']);
+
+/**
+ * Resolve the model for a custom provider.
+ *
+ * Uses an explicit non-tier model ID if provided; otherwise falls back to the
+ * provider's configured default model. Throws if the provider is not configured.
+ */
+function resolveCustomProviderModel(
+  provider: string,
+  raw: string | undefined,
+  cfg: PluginConfig,
+): string {
+  if (typeof raw === 'string' && raw.length > 0 && !isTier(raw)) {
+    return raw;
+  }
+  const providerConfig = cfg.providers?.[provider];
+  if (!providerConfig) {
+    throw new Error(
+      `[OMC] Custom provider "${provider}" is not defined in config.providers`,
+    );
+  }
+  return providerConfig.model;
+}
+
 /**
  * Pure resolver: (canonical role, PluginConfig) → concrete RoleAssignment.
  *
@@ -157,6 +183,7 @@ function resolveExternalModel(
  *      override, per Option E).
  *   4. Fill in defaults: provider='claude', model=role-default-tier,
  *      agent=canonical agent for the role.
+ *   5. Custom providers: model is resolved from cfg.providers, not tiers.
  */
 export function resolveRoleAssignment(
   role: CanonicalTeamRole,
@@ -175,9 +202,15 @@ export function resolveRoleAssignment(
     ? 'claude'
     : (spec?.provider ?? 'claude');
 
-  const model = provider === 'claude'
-    ? resolveClaudeModel(canonical, spec?.model, cfg)
-    : resolveExternalModel(provider, spec?.model, cfg);
+  let model: string;
+  if (provider === 'claude') {
+    model = resolveClaudeModel(canonical, spec?.model, cfg);
+  } else if (BUILTIN_PROVIDER_NAMES.has(provider)) {
+    model = resolveExternalModel(provider as 'codex' | 'gemini', spec?.model, cfg);
+  } else {
+    model = resolveCustomProviderModel(provider, spec?.model, cfg);
+  }
+
   const agent: KnownAgentName = spec?.agent ?? ROLE_TO_AGENT[canonical];
 
   return { provider, model, agent };

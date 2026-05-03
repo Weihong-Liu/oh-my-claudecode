@@ -136,6 +136,9 @@ export interface PluginConfig {
   // Delegation routing configuration
   delegationRouting?: DelegationRoutingConfig;
 
+  // Custom model providers (generic — any API endpoint)
+  providers?: Record<string, ProviderConfig>;
+
   // /team role routing configuration (scoped to /team only; distinct from delegationRouting)
   team?: TeamConfigBlock;
 
@@ -413,8 +416,18 @@ export const CANONICAL_TEAM_ROLES = [
 
 export type CanonicalTeamRole = typeof CANONICAL_TEAM_ROLES[number];
 
-/** Provider for /team role routing. */
-export type TeamRoleProvider = 'claude' | 'codex' | 'gemini';
+/** Provider for /team role routing. Custom provider names are also accepted. */
+export type TeamRoleProvider = 'claude' | 'codex' | 'gemini' | (string & {});
+
+/** Configuration for a custom model provider (e.g. DeepSeek, GLM). */
+export interface ProviderConfig {
+  /** Anthropic-compatible API base URL */
+  baseUrl: string;
+  /** Name of the environment variable holding the API key */
+  apiKeyEnv: string;
+  /** Default model ID for this provider */
+  model: string;
+}
 
 /** Tier name accepted in role-assignment `model` field. */
 export type TeamRoleTier = 'HIGH' | 'MEDIUM' | 'LOW';

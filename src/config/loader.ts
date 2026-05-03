@@ -14,6 +14,7 @@ import type {
   ExternalModelsConfig,
   DelegationProvider,
   TeamRoleAssignmentSpec,
+  ProviderConfig,
 } from "../shared/types.js";
 import {
   CANONICAL_TEAM_ROLES,
@@ -27,6 +28,7 @@ import {
   isNonClaudeProvider,
 } from "./models.js";
 import { normalizeDelegationRole } from "../features/delegation-routing/types.js";
+import { validateAnthropicBaseUrl } from "../utils/ssrf-guard.js";
 
 /**
  * Default configuration.
@@ -468,17 +470,66 @@ function warnOnDeprecatedDelegationRouting(config: PluginConfig): void {
 }
 
 /**
- * Validate `team.roleRouting` parsed from the merged config.
- *
- * Walks the raw parsed object (not TS types) so deepMerge escapes are caught.
- * Throws a descriptive error naming offending key + allowed values.
+ * Validate `providers` config section.
  */
+const BUILTIN_PROVIDER_NAMES = new Set(['claude', 'codex', 'gemini', 'cursor']);
+
+export function validateProviders(config: PluginConfig): void {
+  const providers = config.providers;
+  if (!providers || typeof providers !== 'object') return;
+
+  for (const [name, spec] of Object.entries(providers)) {
+    if (BUILTIN_PROVIDER_NAMES.has(name)) {
+      throw new Error(
+        `[OMC] providers: "${name}" shadows a built-in provider. Use a different name.`,
+      );
+    }
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+      throw new Error(
+        `[OMC] providers.${name}: must be an object with baseUrl, apiKeyEnv, and model`,
+      );
+    }
+    const cfg = spec as ProviderConfig;
+    if (typeof cfg.baseUrl !== 'string' || cfg.baseUrl.length === 0) {
+      throw new Error(
+        `[OMC] providers.${name}.baseUrl: must be a non-empty string`,
+      );
+    }
+    const urlValidation = validateAnthropicBaseUrl(cfg.baseUrl);
+    if (!urlValidation.allowed) {
+      throw new Error(
+        `[OMC] providers.${name}.baseUrl: ${urlValidation.reason}`,
+      );
+    }
+    if (typeof cfg.apiKeyEnv !== 'string' || cfg.apiKeyEnv.length === 0) {
+      throw new Error(
+        `[OMC] providers.${name}.apiKeyEnv: must be a non-empty string (name of an env var holding the API key)`,
+      );
+    }
+    if (typeof cfg.model !== 'string' || cfg.model.length === 0) {
+      throw new Error(
+        `[OMC] providers.${name}.model: must be a non-empty string`,
+      );
+    }
+  }
+}
+
+/** Get custom provider names from config, for team config validation. */
+function getCustomProviderNames(config: PluginConfig): Set<string> {
+  const providers = config.providers;
+  if (!providers || typeof providers !== 'object') return new Set();
+  return new Set(Object.keys(providers));
+}
+
 const CANONICAL_TEAM_ROLE_SET = new Set<string>(CANONICAL_TEAM_ROLES);
 const KNOWN_AGENT_NAME_SET = new Set<string>(KNOWN_AGENT_NAMES);
-const TEAM_ROLE_PROVIDERS = new Set(["claude", "codex", "gemini"]);
+const BUILTIN_TEAM_ROLE_PROVIDERS = new Set(["claude", "codex", "gemini"]);
 const TEAM_ROLE_TIERS = new Set(["HIGH", "MEDIUM", "LOW"]);
 
 export function validateTeamConfig(config: PluginConfig): void {
+  const customProviders = getCustomProviderNames(config);
+  const allProviders = new Set([...BUILTIN_TEAM_ROLE_PROVIDERS, ...customProviders]);
+
   const team = (config as Record<string, unknown>).team as
     | Record<string, unknown>
     | undefined;
@@ -489,10 +540,10 @@ export function validateTeamConfig(config: PluginConfig): void {
     if (ops.defaultAgentType !== undefined) {
       if (
         typeof ops.defaultAgentType !== "string" ||
-        !TEAM_ROLE_PROVIDERS.has(ops.defaultAgentType)
+        !allProviders.has(ops.defaultAgentType)
       ) {
         throw new Error(
-          `[OMC] team.ops.defaultAgentType: invalid value "${String(ops.defaultAgentType)}". Allowed: ${[...TEAM_ROLE_PROVIDERS].join(", ")}`,
+          `[OMC] team.ops.defaultAgentType: invalid value "${String(ops.defaultAgentType)}". Allowed: ${[...allProviders].join(", ")}`,
         );
       }
     }
@@ -542,9 +593,9 @@ export function validateTeamConfig(config: PluginConfig): void {
     }
 
     if (spec.provider !== undefined) {
-      if (typeof spec.provider !== "string" || !TEAM_ROLE_PROVIDERS.has(spec.provider)) {
+      if (typeof spec.provider !== "string" || !allProviders.has(spec.provider)) {
         throw new Error(
-          `[OMC] team.roleRouting.${rawRoleKey}.provider: invalid value "${String(spec.provider)}". Allowed: ${[...TEAM_ROLE_PROVIDERS].join(", ")}`,
+          `[OMC] team.roleRouting.${rawRoleKey}.provider: invalid value "${String(spec.provider)}". Allowed: ${[...allProviders].join(", ")}`,
         );
       }
     }
@@ -634,8 +685,9 @@ export function loadConfig(): PluginConfig {
 
   warnOnDeprecatedDelegationRouting(config);
 
-  // Validate /team role routing post-merge. Throws on invalid shape,
-  // walking the parsed object so deepMerge bypasses surface here.
+  // Validate providers and /team role routing post-merge. Throws on invalid
+  // shape, walking the parsed object so deepMerge bypasses surface here.
+  validateProviders(config);
   validateTeamConfig(config);
 
   return config;

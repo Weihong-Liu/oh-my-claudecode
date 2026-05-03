@@ -4,8 +4,20 @@ import { validateTeamName } from './team-name.js';
 import { normalizeToCcAlias } from '../features/delegation-enforcer.js';
 import { isBedrock, isVertexAI, isProviderSpecificModelId } from '../config/models.js';
 import { isExternalLLMDisabled } from '../lib/security-config.js';
+import type { PluginConfig } from '../shared/types.js';
 
-export type CliAgentType = 'claude' | 'codex' | 'gemini' | 'cursor';
+export type CliAgentType = 'claude' | 'codex' | 'gemini' | 'cursor' | (string & {});
+
+/** Built-in CLI agent types that have dedicated contracts. */
+const BUILTIN_AGENT_TYPES: ReadonlySet<string> = new Set(['claude', 'codex', 'gemini', 'cursor']);
+
+/** Active plugin config, set by runtime at worker spawn time. */
+let activeConfig: PluginConfig | undefined;
+
+/** Store the active plugin config for env override resolution. */
+export function setActiveProviderConfig(config: PluginConfig): void {
+  activeConfig = config;
+}
 
 export interface CliAgentContract {
   agentType: CliAgentType;
@@ -245,18 +257,28 @@ const CONTRACTS: Record<CliAgentType, CliAgentContract> = {
   },
 };
 
+/** Check if an agent type is a custom (non-built-in) provider. */
+export function isCustomProvider(agentType: string): boolean {
+  return !BUILTIN_AGENT_TYPES.has(agentType);
+}
+
 export function getContract(agentType: CliAgentType): CliAgentContract {
-  const contract = CONTRACTS[agentType];
-  if (!contract) {
-    throw new Error(`Unknown agent type: ${agentType}. Supported: ${Object.keys(CONTRACTS).join(', ')}`);
+  if (BUILTIN_AGENT_TYPES.has(agentType)) {
+    const contract = CONTRACTS[agentType as keyof typeof CONTRACTS];
+    if (!contract) {
+      throw new Error(`Unknown built-in agent type: ${agentType}`);
+    }
+    if (agentType !== 'claude' && isExternalLLMDisabled()) {
+      throw new Error(
+        `External LLM provider "${agentType}" is blocked by security policy (disableExternalLLM). ` +
+        `Only Claude workers are allowed in the current security configuration.`
+      );
+    }
+    return contract;
   }
-  if (agentType !== 'claude' && isExternalLLMDisabled()) {
-    throw new Error(
-      `External LLM provider "${agentType}" is blocked by security policy (disableExternalLLM). ` +
-      `Only Claude workers are allowed in the current security configuration.`
-    );
-  }
-  return contract;
+
+  // Custom providers use the claude binary with custom env overrides.
+  return CONTRACTS.claude;
 }
 
 function validateBinaryRef(binary: string): void {
@@ -288,7 +310,9 @@ function resolveBinaryPath(binary: string): string {
 }
 
 export function isCliAvailable(agentType: CliAgentType): boolean {
-  const contract = getContract(agentType);
+  // For custom providers, check if claude CLI is available.
+  const effectiveAgentType = isCustomProvider(agentType) ? 'claude' : agentType;
+  const contract = getContract(effectiveAgentType);
   try {
     const resolvedBinary = resolveBinaryPath(contract.binary);
     if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(resolvedBinary)) {
@@ -309,7 +333,8 @@ export function isCliAvailable(agentType: CliAgentType): boolean {
 
 export function validateCliAvailable(agentType: CliAgentType): void {
   if (!isCliAvailable(agentType)) {
-    const contract = getContract(agentType);
+    const effectiveAgentType = isCustomProvider(agentType) ? 'claude' : agentType;
+    const contract = getContract(effectiveAgentType);
     throw new Error(
       `CLI agent '${agentType}' not found. ${contract.installInstructions}`
     );
@@ -317,7 +342,9 @@ export function validateCliAvailable(agentType: CliAgentType): void {
 }
 
 export function resolveValidatedBinaryPath(agentType: CliAgentType): string {
-  const contract = getContract(agentType);
+  // Custom providers use the claude binary.
+  const effectiveAgentType = isCustomProvider(agentType) ? 'claude' : agentType;
+  const contract = getContract(effectiveAgentType);
   return resolveCliBinaryPath(contract.binary);
 }
 
@@ -370,6 +397,7 @@ export function getWorkerEnv(
   workerName: string,
   agentType: CliAgentType,
   env: NodeJS.ProcessEnv = process.env,
+  extraEnv?: Record<string, string>,
 ): Record<string, string> {
   validateTeamName(teamName);
   const workerEnv: Record<string, string> = {
@@ -385,7 +413,68 @@ export function getWorkerEnv(
     }
   }
 
+  if (extraEnv) {
+    Object.assign(workerEnv, extraEnv);
+  }
+
   return workerEnv;
+}
+
+/**
+ * Resolve env var overrides for a custom provider.
+ *
+ * Returns ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY based on the provider config
+ * defined in `.claude/omc.jsonc` providers section. Returns empty object for
+ * built-in agent types (claude, codex, gemini, cursor).
+ *
+ * The apiKeyEnv field names an environment variable that holds the actual key.
+ * This keeps secrets out of config files.
+ */
+export function resolveCustomProviderEnvOverrides(
+  agentType: CliAgentType,
+  config?: PluginConfig,
+): Record<string, string> {
+  const cfg = config ?? activeConfig;
+  if (!cfg || !isCustomProvider(agentType)) return {};
+
+  const provider = cfg.providers?.[agentType];
+  if (!provider) return {};
+
+  const overrides: Record<string, string> = {};
+  overrides.ANTHROPIC_BASE_URL = provider.baseUrl;
+
+  const apiKey = process.env[provider.apiKeyEnv];
+  if (apiKey) {
+    overrides.ANTHROPIC_API_KEY = apiKey;
+  }
+
+  return overrides;
+}
+
+/**
+ * Resolve the model ID for a custom provider.
+ *
+ * Uses an explicit override if provided (non-tier), otherwise falls back to
+ * the provider's configured default model.
+ */
+export function resolveCustomProviderModel(
+  agentType: CliAgentType,
+  explicitModel?: string,
+  config?: PluginConfig,
+): string | undefined {
+  const cfg = config ?? activeConfig;
+  if (!cfg || !isCustomProvider(agentType)) return explicitModel || undefined;
+
+  if (explicitModel && explicitModel.length > 0) {
+    // Tier names (HIGH/MEDIUM/LOW) are Claude-centric and don't apply to
+    // custom providers — fall through to provider default.
+    const tierSet = new Set(['HIGH', 'MEDIUM', 'LOW']);
+    if (!tierSet.has(explicitModel)) {
+      return explicitModel;
+    }
+  }
+
+  return cfg.providers?.[agentType]?.model;
 }
 
 export function parseCliOutput(agentType: CliAgentType, rawOutput: string): string {
